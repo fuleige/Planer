@@ -15,6 +15,13 @@
       "when": 1790160687888,
       "tag": "0001_weekly-cycle-and-area-dates",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797923813593,
+      "tag": "0002_planning",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,7 @@
 import type { Metadata } from 'next';
+import { getDb } from '@/lib/db';
+import { appearanceAt } from '@/lib/appearance';
+import type { ThemeMode } from '@/lib/planner-types';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -10,13 +13,14 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const mode = await getDb().prepare("SELECT theme FROM user_preferences WHERE id = 'default'").first<ThemeMode>('theme') ?? 'auto';
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" data-appearance={mode} className={appearanceAt(mode).dark ? 'dark' : undefined}>
       <body>{children}</body>
     </html>
   );

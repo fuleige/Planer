@@ -212,7 +212,7 @@ export function CreateStructureDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto p-5 sm:max-w-lg">
+      <DialogContent className="planner-editor p-5">
         <DialogHeader>
           <div className="mb-1 grid size-10 place-items-center rounded-xl bg-primary/10 text-primary">
             <Icon className="size-5" />

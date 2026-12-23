@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import { useAppearance } from '@/components/planner/appearance';
 import { SyntheticEvent, useState } from 'react';
 import { KeyRound, LoaderCircle, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -8,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 export function LoginForm({ configured }: { configured: boolean }) {
+  useAppearance();
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -36,7 +38,15 @@ export function LoginForm({ configured }: { configured: boolean }) {
     <main className="grid min-h-dvh place-items-center bg-background px-5 py-10 text-foreground">
       <div className="w-full max-w-[420px]">
         <div className="mb-8 flex items-center justify-center gap-3">
-          <Image src="/app-icon.png" alt="" width={48} height={48} className="size-12 rounded-2xl shadow-[0_12px_30px_rgba(79,70,229,.24)]" priority />
+          <Image
+            src="/app-icon.png"
+            alt=""
+            width={48}
+            height={48}
+            className="size-12 rounded-2xl shadow-[0_12px_30px_rgba(79,70,229,.24)]"
+            priority
+            unoptimized
+          />
           <div>
             <p className="text-xl font-bold tracking-[-0.03em]">序时</p>
             <p className="text-sm text-muted-foreground">私人事项规划</p>

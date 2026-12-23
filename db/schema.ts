@@ -65,6 +65,13 @@ export const projects = sqliteTable(
   (table) => [index('idx_projects_goal').on(table.goalId)],
 );
 
+export const weeklyTargets = sqliteTable('weekly_targets', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull().unique(),
+  quantity: integer('quantity').notNull(),
+  ...timestamps,
+});
+
 export const taskDefinitions = sqliteTable(
   'task_definitions',
   {
@@ -81,6 +88,8 @@ export const taskDefinitions = sqliteTable(
     durationValue: real('duration_value'),
     durationDays: integer('duration_days'),
     displayUnit: text('display_unit').notNull().default('DAY'),
+    plannedDate: text('planned_date'),
+    weeklyTargetId: text('weekly_target_id').references(() => weeklyTargets.id, { onDelete: 'set null' }),
     definitionStatus: text('definition_status').notNull().default('ACTIVE'),
     sortOrder: integer('sort_order').notNull().default(0),
     deletedAt: text('deleted_at'),
@@ -137,6 +146,7 @@ export const taskOccurrences = sqliteTable(
 export const userPreferences = sqliteTable('user_preferences', {
   id: text('id').primaryKey(),
   timezone: text('timezone').notNull().default('Asia/Shanghai'),
+  theme: text('theme').notNull().default('auto'),
   upcomingDays: integer('upcoming_days').notNull().default(14),
   ...timestamps,
 });

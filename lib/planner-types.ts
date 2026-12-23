@@ -6,6 +6,7 @@ export type PlannerOccurrence = {
   title: string;
   description: string;
   taskStartDate: string;
+  plannedDate: string | null;
   taskOwnDueDate: string | null;
   recurrenceEndDate: string | null;
   areaDueDate: string | null;
@@ -79,6 +80,9 @@ export type TaskDefinitionSummary = {
   durationValue: number | null;
   durationDays: number | null;
   displayUnit: 'DAY' | 'WEEK';
+  plannedDate: string | null;
+  weeklyTargetId: string | null;
+  updatedAt: string;
   definitionStatus: 'ACTIVE' | 'STOPPED' | 'CANCELLED';
   pendingCount: number;
   completedCount: number;
@@ -92,7 +96,17 @@ export type TaskDefinitionSummary = {
   currentWeekCompleted: boolean;
 };
 
+export type ThemeMode = 'auto' | 'light' | 'dark';
+
+export type WeeklyTarget = {
+  id: string;
+  title: string;
+  quantity: number;
+};
+
 export type PlannerData = {
+  theme: ThemeMode;
+  weeklyTargets: WeeklyTarget[];
   today: string;
   timeZone: string;
   upcomingDays: number;

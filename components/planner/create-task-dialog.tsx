@@ -16,7 +16,8 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Textarea } from '@/components/ui/textarea';
 import { addDays, differenceInDays } from '@/lib/date';
-import type { AreaSummary, GoalSummary, ProjectSummary, TaskDefinitionSummary } from '@/lib/planner-types';
+import { INBOX_GOAL_ID } from '@/lib/planner-inbox';
+import type { AreaSummary, GoalSummary, ProjectSummary, TaskDefinitionSummary, WeeklyTarget } from '@/lib/planner-types';
 
 type Props = {
   open: boolean;
@@ -25,6 +26,7 @@ type Props = {
   areas: AreaSummary[];
   projects: ProjectSummary[];
   today: string;
+  weeklyTargets: WeeklyTarget[];
   editing?: TaskDefinitionSummary;
   initialGoalId?: string;
   initialProjectId?: string;
@@ -50,6 +52,7 @@ export function CreateTaskDialog({
   areas,
   projects,
   today,
+  weeklyTargets,
   editing,
   initialGoalId,
   initialProjectId,
@@ -66,6 +69,9 @@ export function CreateTaskDialog({
   const [startDate, setStartDate] = useState(
     editing?.startDate ?? [today, initialArea?.startDate, initialGoal?.startDate, initialProject?.startDate].filter((date): date is string => Boolean(date)).sort().at(-1) ?? today,
   );
+  const [plannedDate, setPlannedDate] = useState(editing?.plannedDate ?? '');
+  const [weeklyTargetId, setWeeklyTargetId] = useState(editing?.weeklyTargetId ?? '');
+  const [initialVersion] = useState(editing?.updatedAt);
   const [dueDate, setDueDate] = useState(editing?.ownDueDate ?? '');
   const [duration, setDuration] = useState(() => editing?.durationValue != null ? String(editing.durationValue) : editing?.durationDays && editing.type === 'ONE_TIME' ? formatDuration(editing.durationDays, editing.displayUnit) : '');
   const [displayUnit, setDisplayUnit] = useState<'DAY' | 'WEEK'>(editing?.displayUnit ?? 'DAY');
@@ -157,6 +163,9 @@ export function CreateTaskDialog({
         body: JSON.stringify({
           title,
           description,
+          expectedUpdatedAt: initialVersion,
+          plannedDate: recurrence === 'NONE' ? plannedDate || null : null,
+          weeklyTargetId: recurrence === 'NONE' ? weeklyTargetId || null : null,
           goalId,
           projectId: projectId || null,
           startDate,
@@ -182,13 +191,17 @@ export function CreateTaskDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto p-5 sm:max-w-lg">
+      <DialogContent className="planner-editor p-5">
         <DialogHeader>
           <div className="mb-1 grid size-10 place-items-center rounded-xl bg-primary/10 text-primary">
             <CalendarPlus className="size-5" />
           </div>
           <DialogTitle className="text-lg">{editing ? '编辑任务' : '新建任务'}</DialogTitle>
-          <DialogDescription>{editing?.type === 'RECURRING' ? '已有今天或更早实例的循环任务只能修改名称和备注，以保留历史。' : '任务必须属于一个目标，项目可以不选择。'}</DialogDescription>
+          <DialogDescription>
+            {editing?.type === 'RECURRING' ? '已有今天或更早实例的循环任务只能修改名称和备注，以保留历史。'
+              : editing?.goalId === INBOX_GOAL_ID ? '可以补上日期、留在收集箱，或移动到其他目标。'
+                : '任务必须属于一个目标，项目可以不选择。'}
+          </DialogDescription>
         </DialogHeader>
 
         <form id="create-task-form" className="space-y-5" onSubmit={submit}>
@@ -225,7 +238,7 @@ export function CreateTaskDialog({
                 required
               >
                 {goals.map((goal) => (
-                  <NativeSelectOption key={goal.id} value={goal.id}>{goal.title}</NativeSelectOption>
+                  <NativeSelectOption key={goal.id} value={goal.id}>{goal.id === INBOX_GOAL_ID ? '收集箱' : goal.title}</NativeSelectOption>
                 ))}
               </NativeSelect>
             </div>
@@ -345,6 +358,24 @@ export function CreateTaskDialog({
               <p className="mt-3 text-xs leading-5 text-muted-foreground">未设置结束日期时，循环会受到所属目标或项目的最晚时间边界约束；没有上层边界则无限循环。</p>
             ) : null}
           </div>
+
+          {recurrence === 'NONE' && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="task-planned">计划执行日期</Label>
+                <Input id="task-planned" type="date" min={startDate} max={dueDate || latestEnd} value={plannedDate}
+                  onChange={(event) => setPlannedDate(event.target.value)} />
+                <p className="text-xs text-muted-foreground">从执行日开始在今日提醒，截止日独立保留。</p>
+              </div>
+              {weeklyTargets.length > 0 && <div className="space-y-2">
+                <Label htmlFor="task-target">每周目标</Label>
+                <NativeSelect id="task-target" className="w-full" value={weeklyTargetId} onChange={(event) => setWeeklyTargetId(event.target.value)}>
+                  <NativeSelectOption value="">不计入目标</NativeSelectOption>
+                  {weeklyTargets.map((target) => <NativeSelectOption key={target.id} value={target.id}>{target.title}</NativeSelectOption>)}
+                </NativeSelect>
+              </div>}
+            </div>
+          )}
 
           <div className="space-y-2">
             <Label htmlFor="task-description">备注</Label>

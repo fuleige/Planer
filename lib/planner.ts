@@ -1,6 +1,7 @@
 import { addDays, differenceInDays, minDate, parseDate, todayInTimeZone, weekStart } from '@/lib/date';
 import { DEFAULT_AREA_COLOR } from '@/lib/area-colors';
 import { getDb } from '@/lib/db';
+import { INBOX_AREA_ID, INBOX_GOAL_ID } from '@/lib/planner-inbox';
 import type {
   AreaSummary,
   GoalSummary,
@@ -9,6 +10,8 @@ import type {
   ProjectSummary,
   TaskDefinitionSummary,
   TaskStatus,
+  WeeklyTarget,
+  ThemeMode,
 } from '@/lib/planner-types';
 
 const DEFAULT_TIMEZONE = 'Asia/Shanghai';
@@ -37,7 +40,13 @@ type ParentBounds = {
   projectDueDate: string | null;
 };
 
-export type CreateTaskInput = {
+export type PlanInput = {
+  plannedDate?: string | null;
+  weeklyTargetId?: string | null;
+  expectedUpdatedAt?: string;
+};
+
+export type CreateTaskInput = PlanInput & {
   title: string;
   description?: string;
   goalId: string;
@@ -212,14 +221,14 @@ async function capRecurringOverdue(today: string) {
 export async function getPlannerData(upcomingDays = 14): Promise<PlannerData> {
   const db = getDb();
 
-  const preference = await db.prepare("SELECT timezone, upcoming_days AS upcomingDays FROM user_preferences WHERE id = 'default'").first<{ timezone: string; upcomingDays: number }>();
+  const preference = await db.prepare("SELECT timezone, theme, upcoming_days AS upcomingDays FROM user_preferences WHERE id = 'default'").first<{ timezone: string; theme: ThemeMode; upcomingDays: number }>();
   const timeZone = preference?.timezone ?? DEFAULT_TIMEZONE;
   const today = todayInTimeZone(timeZone);
   const normalizedRange = Math.min(Math.max(upcomingDays || preference?.upcomingDays || 14, 1), 90);
   await generateRecurringOccurrences(today);
   await capRecurringOverdue(today);
 
-  const [areaResult, goalResult, projectResult, definitionResult, occurrenceResult] = await Promise.all([
+  const [areaResult, goalResult, projectResult, definitionResult, occurrenceResult, targetResult] = await Promise.all([
     db.prepare(`
       SELECT a.id, a.name, a.color, COALESCE(a.start_date, ?) AS startDate,
         a.own_due_date AS ownDueDate, COUNT(DISTINCT td.id) AS taskCount
@@ -256,6 +265,9 @@ export async function getPlannerData(upcomingDays = 14): Promise<PlannerData> {
         td.description,
         td.type,
         td.start_date AS startDate,
+        td.planned_date AS plannedDate,
+        td.weekly_target_id AS weeklyTargetId,
+        td.updated_at AS updatedAt,
         td.own_due_date AS ownDueDate,
         td.duration_value AS durationValue,
         td.duration_days AS durationDays,
@@ -285,6 +297,7 @@ export async function getPlannerData(upcomingDays = 14): Promise<PlannerData> {
         td.title,
         td.description,
         td.start_date AS taskStartDate,
+        td.planned_date AS plannedDate,
         td.own_due_date AS taskOwnDueDate,
         rr.own_end_date AS recurrenceEndDate,
         a.own_due_date AS areaDueDate,
@@ -315,12 +328,15 @@ export async function getPlannerData(upcomingDays = 14): Promise<PlannerData> {
       WHERE td.deleted_at IS NULL
       ORDER BY COALESCE(o.due_date, o.scheduled_date), td.sort_order, o.created_at
     `).all<PlannerOccurrence>(),
+    db.prepare('SELECT id, title, quantity FROM weekly_targets ORDER BY created_at, id').all<WeeklyTarget>(),
   ]);
 
   const data: PlannerData = {
     today,
     timeZone,
     upcomingDays: normalizedRange,
+    theme: preference?.theme ?? 'auto',
+    weeklyTargets: targetResult.results,
     areas: areaResult.results,
     goals: goalResult.results.map((goal) => ({ ...goal, canComplete: false })),
     projects: projectResult.results.map((project) => ({ ...project, canComplete: false })),
@@ -353,6 +369,7 @@ function canCompleteProject(data: PlannerData, id: string) {
 }
 
 function canCompleteGoal(data: PlannerData, id: string) {
+  if (id === INBOX_GOAL_ID) return false;
   const goal = data.goals.find((item) => item.id === id);
   if (!goal || goal.status !== 'ACTIVE') return false;
   const projects = data.projects.filter((project) => project.goalId === id);
@@ -413,6 +430,7 @@ export async function createArea(input: CreateAreaInput) {
 }
 
 export async function createGoal(input: CreateGoalInput) {
+  requirePlanStructure(input.areaId);
   const db = getDb();
   const title = input.title.trim();
   const dueDate = input.dueDate || null;
@@ -454,6 +472,7 @@ export async function createGoal(input: CreateGoalInput) {
 }
 
 export async function createProject(input: CreateProjectInput) {
+  requirePlanStructure(input.goalId);
   const db = getDb();
   const title = input.title.trim();
   const dueDate = input.dueDate || null;
@@ -500,6 +519,44 @@ export async function createProject(input: CreateProjectInput) {
   return { id };
 }
 
+function validatePlan(date: string | null, start: string, end: string | null) {
+  if (date === null) return;
+  if (typeof date !== 'string' || !isDate(date)) throw new Error('执行日期无效');
+  if (date < start) throw new Error('执行日期不能早于开始日期');
+  if (end && date > end) throw new Error('执行日期不能晚于任务或上层截止日期');
+}
+
+export async function updateTaskPlan(id: string, input: PlanInput) {
+  const db = getDb();
+  const task = await db.prepare(`
+    SELECT td.goal_id AS goalId, td.project_id AS projectId, td.start_date AS startDate,
+      td.own_due_date AS dueDate, td.planned_date AS plannedDate, td.updated_at AS updatedAt,
+      td.weekly_target_id AS weeklyTargetId, o.status
+    FROM task_definitions td JOIN task_occurrences o ON o.task_id = td.id
+    WHERE td.id = ? AND td.deleted_at IS NULL AND td.type = 'ONE_TIME'
+  `).bind(id).first<TaskDefinitionSummary & { dueDate: string | null; status: TaskStatus }>();
+  if (!task) throw new Error('只能为普通任务安排执行日期');
+  if (input.expectedUpdatedAt && input.expectedUpdatedAt !== task.updatedAt) throw new Error('任务已更新，请刷新后重试');
+  const bounds = await getParentBounds(task.goalId, task.projectId);
+  const date = input.plannedDate === undefined ? task.plannedDate : input.plannedDate;
+  const target = input.weeklyTargetId === undefined ? task.weeklyTargetId : input.weeklyTargetId;
+  if (input.plannedDate !== undefined) {
+    if (task.status !== 'PENDING') throw new Error('任务已处理，请先重新打开');
+    const preference = await db.prepare("SELECT timezone FROM user_preferences WHERE id='default'").first<{ timezone: string }>();
+    const today = todayInTimeZone(preference?.timezone ?? DEFAULT_TIMEZONE);
+    if (task.dueDate && task.dueDate < today) throw new Error('请先重设逾期任务的截止日期');
+    validatePlan(date, task.startDate, minDate(task.dueDate, bounds.areaDueDate, bounds.goalDueDate, bounds.projectDueDate));
+    if (date && date < today) throw new Error('请选择今天或以后的执行日期');
+  }
+  const result = await db.prepare(`
+    UPDATE task_definitions SET planned_date = ?, weekly_target_id = ?, updated_at = ?
+    WHERE id = ? AND updated_at = ? AND deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM task_occurrences WHERE task_id = ? AND status = ?)
+  `).bind(date, target, new Date().toISOString(), id, task.updatedAt, id, task.status).run();
+  if (!result.meta.changes) throw new Error('任务已更新，请刷新后重试');
+  return { id };
+}
+
 export async function createTask(input: CreateTaskInput) {
   const db = getDb();
   const title = input.title.trim();
@@ -519,6 +576,8 @@ export async function createTask(input: CreateTaskInput) {
   const recurrence = input.recurrence ?? 'NONE';
   const dueDate = input.dueDate || null;
   const recurrenceEndDate = input.recurrenceEndDate || null;
+  if (recurrence !== 'NONE' && (input.plannedDate || input.weeklyTargetId)) throw new Error('循环任务按循环规则安排');
+  validatePlan(input.plannedDate ?? null, input.startDate, minDate(dueDate, latestEnd));
   if (!['NONE', 'DAILY', 'WEEKLY'].includes(recurrence)) throw new Error('循环方式无效');
   if (dueDate && !isDate(dueDate)) throw new Error('截止日期无效');
   if (recurrenceEndDate && !isDate(recurrenceEndDate)) throw new Error('循环结束日期无效');
@@ -546,9 +605,9 @@ export async function createTask(input: CreateTaskInput) {
     db.prepare(`
       INSERT INTO task_definitions (
         id, goal_id, project_id, type, title, description, start_date, own_due_date,
-        duration_value, duration_days, display_unit, definition_status,
+        duration_value, duration_days, display_unit, planned_date, weekly_target_id, definition_status,
         sort_order, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 999, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 999, ?, ?)
     `).bind(
       id,
       input.goalId,
@@ -561,6 +620,8 @@ export async function createTask(input: CreateTaskInput) {
       durationValue,
       durationDays,
       displayUnit,
+      input.plannedDate ?? null,
+      input.weeklyTargetId ?? null,
       now,
       now,
     ),
@@ -611,7 +672,36 @@ function validatedTitle(value: string, kind: string) {
   return value.trim();
 }
 
+export async function createInboxTask(value: string) {
+  const title = validatedTitle(value, '任务');
+  const db = getDb();
+  const preference = await db.prepare("SELECT timezone FROM user_preferences WHERE id = 'default'").first<{ timezone: string }>();
+  const startDate = todayInTimeZone(preference?.timezone ?? DEFAULT_TIMEZONE);
+  const now = new Date().toISOString();
+
+  await db.batch([
+    db.prepare(`
+      INSERT INTO areas (id, name, color, start_date, created_at, updated_at)
+      VALUES (?, '收集箱', ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET start_date = excluded.start_date
+      WHERE areas.start_date > excluded.start_date
+    `).bind(INBOX_AREA_ID, DEFAULT_AREA_COLOR, startDate, now, now),
+    db.prepare(`
+      INSERT INTO goals (id, area_id, title, start_date, created_at, updated_at)
+      VALUES (?, ?, '待整理', ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET start_date = excluded.start_date
+      WHERE goals.start_date > excluded.start_date
+    `).bind(INBOX_GOAL_ID, INBOX_AREA_ID, startDate, now, now),
+  ]);
+  return createTask({ title, goalId: INBOX_GOAL_ID, startDate });
+}
+
+function requirePlanStructure(id: string) {
+  if (id === INBOX_AREA_ID || id === INBOX_GOAL_ID) throw new Error('请直接管理收集箱中的任务');
+}
+
 export async function updateArea(id: string, input: CreateAreaInput) {
+  requirePlanStructure(id);
   const db = getDb();
   const name = validatedTitle(input.name, '领域');
   if (name.length > 60) throw new Error('领域名称不能超过 60 个字符');
@@ -633,8 +723,8 @@ export async function updateArea(id: string, input: CreateAreaInput) {
     const task = await db.prepare(`SELECT td.id FROM task_definitions td JOIN goals g ON g.id = td.goal_id
       LEFT JOIN recurrence_rules rr ON rr.task_id = td.id
       WHERE g.area_id = ? AND td.deleted_at IS NULL
-        AND (td.start_date > ? OR td.own_due_date > ? OR rr.own_end_date > ?) LIMIT 1`)
-      .bind(id, dueDate, dueDate, dueDate).first();
+        AND (td.start_date > ? OR td.own_due_date > ? OR td.planned_date > ? OR rr.own_end_date > ?) LIMIT 1`)
+      .bind(id, dueDate, dueDate, dueDate, dueDate).first();
     if (task) throw new Error('新截止日期与下属任务冲突，请先调整任务');
     const occurrence = await db.prepare(`SELECT o.id FROM task_occurrences o
       JOIN task_definitions td ON td.id = o.task_id JOIN goals g ON g.id = td.goal_id
@@ -658,6 +748,7 @@ export async function updateArea(id: string, input: CreateAreaInput) {
 }
 
 export async function deleteArea(id: string) {
+  requirePlanStructure(id);
   const db = getDb();
   const existing = await db.prepare('SELECT id FROM areas WHERE id = ? AND deleted_at IS NULL').bind(id).first();
   if (!existing) throw new Error('领域不存在');
@@ -680,8 +771,8 @@ async function validateGoalChildren(id: string, startDate: string, dueDate: stri
     LEFT JOIN recurrence_rules rr ON rr.task_id = td.id
     WHERE td.goal_id = ? AND td.deleted_at IS NULL
       AND (td.start_date < ? OR (? IS NOT NULL AND
-        (td.start_date > ? OR td.own_due_date > ? OR rr.own_end_date > ?))) LIMIT 1
-  `).bind(id, startDate, dueDate, dueDate, dueDate, dueDate).first();
+        (td.start_date > ? OR td.own_due_date > ? OR td.planned_date > ? OR rr.own_end_date > ?))) LIMIT 1
+  `).bind(id, startDate, dueDate, dueDate, dueDate, dueDate, dueDate).first();
   if (task) throw new Error('新时间范围与下属任务冲突，请先调整任务');
   if (dueDate) {
     const occurrence = await db.prepare(`
@@ -693,6 +784,8 @@ async function validateGoalChildren(id: string, startDate: string, dueDate: stri
 }
 
 export async function updateGoal(id: string, input: CreateGoalInput) {
+  requirePlanStructure(id);
+  requirePlanStructure(input.areaId);
   const db = getDb();
   const title = validatedTitle(input.title, '目标');
   const dueDate = input.dueDate || null;
@@ -727,6 +820,7 @@ export async function updateGoal(id: string, input: CreateGoalInput) {
 }
 
 export async function deleteGoal(id: string) {
+  requirePlanStructure(id);
   const db = getDb();
   const existing = await db.prepare('SELECT id FROM goals WHERE id = ? AND deleted_at IS NULL').bind(id).first();
   if (!existing) throw new Error('目标不存在');
@@ -744,8 +838,8 @@ async function validateProjectChildren(id: string, startDate: string, dueDate: s
     SELECT td.id FROM task_definitions td LEFT JOIN recurrence_rules rr ON rr.task_id = td.id
     WHERE td.project_id = ? AND td.deleted_at IS NULL
       AND (td.start_date < ? OR (? IS NOT NULL AND
-        (td.start_date > ? OR td.own_due_date > ? OR rr.own_end_date > ?))) LIMIT 1
-  `).bind(id, startDate, dueDate, dueDate, dueDate, dueDate).first();
+        (td.start_date > ? OR td.own_due_date > ? OR td.planned_date > ? OR rr.own_end_date > ?))) LIMIT 1
+  `).bind(id, startDate, dueDate, dueDate, dueDate, dueDate, dueDate).first();
   if (task) throw new Error('新时间范围与下属任务冲突，请先调整任务');
   if (dueDate) {
     const occurrence = await db.prepare(`
@@ -757,6 +851,7 @@ async function validateProjectChildren(id: string, startDate: string, dueDate: s
 }
 
 export async function updateProject(id: string, input: CreateProjectInput) {
+  requirePlanStructure(input.goalId);
   const db = getDb();
   const title = validatedTitle(input.title, '项目');
   const dueDate = input.dueDate || null;
@@ -810,10 +905,12 @@ export async function updateTask(id: string, input: CreateTaskInput) {
   const title = validatedTitle(input.title, '任务');
   const existing = await db.prepare(`
     SELECT type, goal_id AS goalId, project_id AS projectId, start_date AS startDate,
-      own_due_date AS dueDate, duration_days AS durationDays, display_unit AS displayUnit
+      own_due_date AS dueDate, duration_days AS durationDays, display_unit AS displayUnit,
+      planned_date AS plannedDate, weekly_target_id AS weeklyTargetId, updated_at AS updatedAt
     FROM task_definitions WHERE id = ? AND deleted_at IS NULL
-  `).bind(id).first<{ type: 'ONE_TIME' | 'RECURRING'; goalId: string; projectId: string | null; startDate: string; dueDate: string | null; durationDays: number | null; displayUnit: 'DAY' | 'WEEK' }>();
+  `).bind(id).first<{ type: 'ONE_TIME' | 'RECURRING'; goalId: string; projectId: string | null; startDate: string; dueDate: string | null; durationDays: number | null; displayUnit: 'DAY' | 'WEEK'; updatedAt: string; plannedDate: string | null; weeklyTargetId: string | null }>();
   if (!existing) throw new Error('任务不存在');
+  if (input.expectedUpdatedAt && input.expectedUpdatedAt !== existing.updatedAt) throw new Error('任务已在别处修改，请关闭并重新打开');
   const recurrence = input.recurrence ?? 'NONE';
   if ((existing.type === 'ONE_TIME') !== (recurrence === 'NONE')) throw new Error('已有任务不能切换循环类型；可以删除后重新创建');
   const bounds = await getParentBounds(input.goalId, input.projectId);
@@ -834,6 +931,9 @@ export async function updateTask(id: string, input: CreateTaskInput) {
     : provided ? Math.ceil(provided * (unit === 'WEEK' ? 7 : 1)) : 1;
   const now = new Date().toISOString();
   if (recurrence === 'NONE') {
+    const plannedDate = input.plannedDate === undefined ? existing.plannedDate : input.plannedDate;
+    const weeklyTargetId = input.weeklyTargetId === undefined ? existing.weeklyTargetId : input.weeklyTargetId;
+    validatePlan(plannedDate, input.startDate, minDate(dueDate, latestEnd));
     if (dueDate !== existing.dueDate) {
       const current = await db.prepare('SELECT status, due_date AS dueDate FROM task_occurrences WHERE task_id = ?')
         .bind(id).first<{ status: TaskStatus; dueDate: string | null }>();
@@ -843,12 +943,13 @@ export async function updateTask(id: string, input: CreateTaskInput) {
         throw new Error('逾期任务的新截止日期必须为今天或以后，不能清空');
       }
     }
-    await db.batch([
-      db.prepare(`UPDATE task_definitions SET goal_id = ?, project_id = ?, title = ?, description = ?, start_date = ?, own_due_date = ?, duration_value = ?, duration_days = ?, display_unit = ?, updated_at = ? WHERE id = ?`)
-        .bind(input.goalId, input.projectId ?? null, title, input.description?.trim() ?? '', input.startDate, dueDate, normalizedDurationValue(provided, days, unit), days, unit, now, id),
-      db.prepare('UPDATE task_occurrences SET scheduled_date = ?, due_date = ?, updated_at = ? WHERE task_id = ?')
+    const [updated] = await db.batch([
+      db.prepare(`UPDATE task_definitions SET goal_id = ?, project_id = ?, title = ?, description = ?, start_date = ?, own_due_date = ?, duration_value = ?, duration_days = ?, display_unit = ?, planned_date = ?, weekly_target_id = ?, updated_at = ? WHERE id = ? AND updated_at = ? AND deleted_at IS NULL`)
+        .bind(input.goalId, input.projectId ?? null, title, input.description?.trim() ?? '', input.startDate, dueDate, normalizedDurationValue(provided, days, unit), days, unit, plannedDate, weeklyTargetId, now, id, existing.updatedAt),
+      db.prepare('UPDATE task_occurrences SET scheduled_date = ?, due_date = ?, updated_at = ? WHERE task_id = ? AND changes() > 0')
         .bind(input.startDate, dueDate, now, id),
     ]);
+    if (!updated.meta.changes) throw new Error('任务已在别处修改，请关闭并重新打开');
     return { id };
   }
   if (!['DAILY', 'WEEKLY'].includes(recurrence)) throw new Error('循环方式无效');
@@ -952,10 +1053,10 @@ export async function restoreDeletedItem(kind: DeletedItem['kind'], id: string) 
   } else if (kind === 'TASK') {
     const task = await db.prepare(`
       SELECT td.goal_id AS goalId, td.project_id AS projectId, td.start_date AS startDate,
-        td.own_due_date AS dueDate, rr.own_end_date AS endDate
+        td.own_due_date AS dueDate, td.planned_date AS plannedDate, rr.own_end_date AS endDate
       FROM task_definitions td LEFT JOIN recurrence_rules rr ON rr.task_id = td.id
       WHERE td.id = ? AND td.deleted_at IS NOT NULL
-    `).bind(id).first<{ goalId: string; projectId: string | null; startDate: string; dueDate: string | null; endDate: string | null }>();
+    `).bind(id).first<{ goalId: string; projectId: string | null; startDate: string; dueDate: string | null; plannedDate: string | null; endDate: string | null }>();
     if (!task) throw new Error('已删除任务不存在');
     let bounds: ParentBounds;
     try {
@@ -965,7 +1066,7 @@ export async function restoreDeletedItem(kind: DeletedItem['kind'], id: string) 
     }
     const earliest = [bounds.areaStartDate, bounds.goalStartDate, bounds.projectStartDate].filter((date): date is string => Boolean(date)).sort().at(-1)!;
     const latest = minDate(bounds.areaDueDate, bounds.goalDueDate, bounds.projectDueDate);
-    if (task.startDate < earliest || (latest && (task.startDate > latest || (task.dueDate && task.dueDate > latest) || (task.endDate && task.endDate > latest)))) {
+    if ((task.plannedDate && latest && task.plannedDate > latest) || task.startDate < earliest || (latest && (task.startDate > latest || (task.dueDate && task.dueDate > latest) || (task.endDate && task.endDate > latest)))) {
       throw new Error('原任务时间已超出上层边界，请先调整目标或项目日期');
     }
     await db.prepare('UPDATE task_definitions SET deleted_at = NULL, updated_at = ? WHERE id = ?').bind(now, id).run();
@@ -1031,6 +1132,7 @@ export async function setProjectCompletion(id: string, completed: boolean) {
 }
 
 export async function setGoalCompletion(id: string, completed: boolean) {
+  requirePlanStructure(id);
   const db = getDb();
   const data = await getPlannerData();
   const goal = data.goals.find((item) => item.id === id);
@@ -1095,6 +1197,7 @@ export async function setProjectAbandoned(id: string, abandoned: boolean) {
 }
 
 export async function setGoalAbandoned(id: string, abandoned: boolean) {
+  requirePlanStructure(id);
   const db = getDb();
   const data = await getPlannerData();
   const goal = data.goals.find((item) => item.id === id);
@@ -1199,7 +1302,7 @@ export async function rescheduleOverdueTask(id: string, dueDate: string) {
   const durationDays = differenceInDays(dueDate, occurrence.startDate) + 1;
   const now = new Date().toISOString();
   await db.batch([
-    db.prepare(`UPDATE task_definitions SET own_due_date = ?, duration_days = ?, duration_value = ?, updated_at = ? WHERE id = ?`)
+    db.prepare(`UPDATE task_definitions SET planned_date = NULL, own_due_date = ?, duration_days = ?, duration_value = ?, updated_at = ? WHERE id = ?`)
       .bind(dueDate, durationDays, normalizedDurationValue(null, durationDays, occurrence.displayUnit), now, occurrence.taskId),
     db.prepare('UPDATE task_occurrences SET due_date = ?, updated_at = ? WHERE id = ?')
       .bind(dueDate, now, id),

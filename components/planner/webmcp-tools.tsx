@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { inToday } from '@/lib/schedule';
 import type { PlannerData } from '@/lib/planner-types';
 
 export function PlannerWebMcpTools({
@@ -34,9 +35,7 @@ export function PlannerWebMcpTools({
               .filter((item) => {
                 if (item.status !== 'PENDING') return false;
                 const overdue = Boolean(item.dueDate && item.dueDate < data.today);
-                const today = item.type === 'RECURRING'
-                  ? item.scheduledDate === data.today
-                  : item.dueDate === data.today;
+                const today = inToday(item, data.today);
                 return overdue || today;
               })
               .map((item) => ({

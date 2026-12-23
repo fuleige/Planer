@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 
 const PRODUCTION_COOKIE_NAME = '__Host-xushi_session';
 const DEVELOPMENT_COOKIE_NAME = 'xushi_session';
-const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_TTL_SECONDS = 90 * 24 * 60 * 60;
 const MINIMUM_SECRET_LENGTH = 32;
 
 type AuthSecrets = {

@@ -6,6 +6,10 @@
 
 - 今日任务、逾期任务、近期任务和总事项安排；
 - PC 侧栏与移动端底部导航；
+- 外观默认按北京时间自动切换，19:00 进入夜间模式，次日 07:00 恢复浅色。侧栏或手机顶部的外观菜单可固定为浅色或深色，选择会保存到个人设置。
+- 搜索支持 ⌘K 或 Ctrl+K。点击任务标题可查看备注和处理记录，点击所属领域、目标或项目可定位到总事项。
+- 在「总事项」的「待安排」中查看未设执行日和截止日的普通待办。设置执行日不改变截止日，未完成的任务在执行日后继续显示在今日，超过截止日转入逾期。
+- 在「今日」设置每周数量目标，普通任务可关联目标。按本周一以来的实际完成时间计数，撤回完成会扣回进度。
 - 领域、目标、项目和任务的新增；
 - 任务完成、取消和重新打开；
 - 每 N 天、每 N 周循环；
@@ -29,7 +33,7 @@ npm run dev
 `db:setup:local` 只需在首次创建本地数据库时执行：它先创建表，再将演示数据显式写入数据库。应用运行时不会自动创建演示数据。之后直接启动即可。打开
 `http://localhost:3000`。
 
-已使用旧版数据库的用户，先备份 `.wrangler/state`，再执行一次 `npm run db:upgrade:local`。该迁移会为领域增加时间字段、保存每周完成记录，并保留旧任务的历史；旧按周任务中已完成的周不会补造逾期，未完成的周会在下次读取计划时按日回填，并应用每任务 16 条循环逾期上限。
+升级已有数据库前先备份 `.wrangler/state`。已执行过 0001 的数据库运行一次 `npm run db:planning:local`，添加执行日期、每周目标和外观偏好。更早的 0000 版本先执行一次 `npm run db:upgrade:local`，再执行上述命令。0001 迁移会为领域增加时间字段、保存每周完成记录，并保留旧任务的历史；旧按周任务中已完成的周不会补造逾期，未完成的周会在下次读取计划时按日回填，并应用每任务 16 条循环逾期上限。
 
 `auth:setup` 会使用密码学安全随机数自动生成访问 Token 和会话密钥，并将它们保存到被 Git 忽略的 `.dev.vars`。不需要手工填写随机字符串。
 
@@ -67,11 +71,13 @@ npx wrangler secret put ACCESS_TOKEN
 npx wrangler secret put SESSION_SECRET
 ```
 
-登录成功后，服务器签发 7 天有效的 HMAC 会话 Cookie。公网 Cookie 使用 `Secure`、`HttpOnly`、`SameSite=Strict` 和 `__Host-` 前缀；原始访问 Token 不写入 Cookie 或浏览器存储。修改 Token 会阻止新的旧 Token 登录，修改 `SESSION_SECRET` 会立即让所有现有会话失效。
+登录成功后，服务器签发 90 天有效的 HMAC 会话 Cookie。公网 Cookie 使用 `Secure`、`HttpOnly`、`SameSite=Strict` 和 `__Host-` 前缀；原始访问 Token 不写入 Cookie 或浏览器存储。修改 Token 会阻止新的旧 Token 登录，修改 `SESSION_SECRET` 会立即让所有现有会话失效。
 
 公网入口还应限制登录接口的请求频率，并定期导出数据库备份。仓库中的 `_headers` 已启用 HSTS、禁止嵌入及基础浏览器安全响应头。
 
 ## 检查
+
+运行 `node --experimental-strip-types --test scripts/appearance.test.mjs` 可检查东八区切换时间和手动模式。
 
 ```bash
 npx tsc --noEmit

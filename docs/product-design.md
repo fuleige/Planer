@@ -981,7 +981,7 @@ updated_at
 第一版面向单人使用，公网部署采用一个服务器端共享访问 Token，不引入用户账号体系。
 
 1. `ACCESS_TOKEN` 和 `SESSION_SECRET` 只能配置为服务器密钥，不进入前端代码、URL、日志或 Git。
-2. 登录时通过 HTTPS POST 提交 Token；服务端验证成功后签发 7 天有效的 HMAC 会话。
+2. 登录时通过 HTTPS POST 提交 Token；服务端验证成功后签发 90 天有效的 HMAC 会话。
 3. 公网会话 Cookie 必须使用 `Secure`、`HttpOnly`、`SameSite=Strict`、`Path=/` 和 `__Host-` 前缀。
 4. 页面服务端渲染和全部业务 API 默认拒绝未认证请求，不能只在前端隐藏按钮。
 5. 所有写请求除验证会话外，还必须验证同源 `Origin`，避免跨站请求伪造。
